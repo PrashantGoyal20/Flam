@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QueueCTL Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background-color: #f5f6fa;
+      margin: 20px;
+    }
+    h1 {
+      color: #333;
+      text-align: center;
+    }
+    .chart-container {
+      width: 45%;
+      display: inline-block;
+      vertical-align: top;
+      margin: 1rem;
+      background: white;
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    }
+    table {
+      width: 90%;
+      margin: 2rem auto;
+      border-collapse: collapse;
+      background: white;
+      border-radius: 10px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    }
+    th, td {
+      padding: 10px;
+      border-bottom: 1px solid #ddd;
+    }
+    th {
+      background: #3498db;
+      color: white;
+    }
+  </style>
+</head>
+<body>
+  <h1>🧠 QueueCTL Monitoring Dashboard</h1>
+
+  <div class="chart-container">
+    <h3>Job State Distribution</h3>
+    <canvas id="stateChart"></canvas>
+  </div>
+
+  <div class="chart-container">
+    <h3>Execution Metrics</h3>
+    <canvas id="metricChart"></canvas>
+  </div>
+
+  <h2 style="text-align:center">Pending & DLQ Jobs</h2>
+  <table id="jobTable">
+    <thead>
+      <tr><th>ID</th><th>Command</th><th>State</th><th>Priority</th></tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <script>
+    async function fetchData() {
+      const jobs = await fetch("/api/jobs").then(r => r.json());
+      const metrics = await fetch("/api/metrics").then(r => r.json());
+      const dlq = await fetch("/api/dlq").then(r => r.json());
+
+      updateCharts(jobs, metrics);
+      updateTable([...jobs.filter(j => j.state === "pending"), ...dlq.map(j => ({ ...j, state: "DLQ" }))]);
+    }
+
+    const stateCtx = document.getElementById('stateChart');
+    const metricCtx = document.getElementById('metricChart');
+    let stateChart, metricChart;
+
+    function updateCharts(jobs, metrics) {
+      const stateCount = jobs.reduce((acc, j) => {
+        acc[j.state] = (acc[j.state] || 0) + 1;
+        return acc;
+      }, {});
+      const states = Object.keys(stateCount);
+      const values = Object.values(stateCount);
+
+      if (stateChart) stateChart.destroy();
+      stateChart = new Chart(stateCtx, {
+        type: 'doughnut',
+        data: {
+          labels: states,
+          datasets: [{ data: values, backgroundColor: ['#27ae60', '#f1c40f', '#e74c3c', '#3498db'] }]
+        }
+      });
+
+      if (metricChart) metricChart.destroy();
+      metricChart = new Chart(metricCtx, {
+        type: 'bar',
+        data: {
+          labels: ['Total', 'Success', 'Failed', 'Avg Duration (s)'],
+          datasets: [{
+            data: [metrics.total, metrics.success, metrics.failed, metrics.avgDuration.toFixed(2)],
+            backgroundColor: ['#2980b9', '#27ae60', '#c0392b', '#8e44ad']
+          }]
+        }
+      });
+    }
+
+    function updateTable(jobs) {
+      const tbody = document.querySelector("#jobTable tbody");
+      tbody.innerHTML = "";
+      jobs.forEach(job => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${job.id}</td><td>${job.command}</td><td>${job.state}</td><td>${job.priority || '-'}</td>`;
+        tbody.appendChild(tr);
+      });
+    }
+
+    fetchData();
+    setInterval(fetchData, 3000);
+  </script>
+</body>
+</html>
