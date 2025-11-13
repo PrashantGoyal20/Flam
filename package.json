@@ -8,7 +8,7 @@
     "test": "nodeman src/index.js"
   },
   "bin":{
-    "flam" : "./src/index.js"
+    "queuectl" : "./src/index.js"
   },
   "author": "",
   "license": "ISC",

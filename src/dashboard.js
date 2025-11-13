@@ -31,6 +31,6 @@ app.get("/", (_, res) => {
 export function startDashboard() {
   if (!fs.existsSync("public")) fs.mkdirSync("public");
   app.listen(PORT, () =>
-    console.log(`🌍 Dashboard running at http://localhost:${PORT}`)
+    console.log(` Dashboard running at http://localhost:${PORT}`)
   );
 }

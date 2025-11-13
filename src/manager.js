@@ -1,14 +1,21 @@
 import { loadJobs, saveJobs, loadDLQ, saveDLQ } from "./jobs.js";
 import { nowISO } from "./util.js";
+import { addJob } from "./jobCache.js";
+import { jobEvents } from "./worker.js";
 
-export async function enqueueJob(job) {
-  const jobs = await loadJobs();
-  job.state = "pending";
-  job.attempts = 0;
-  job.created_at = nowISO();
-  job.updated_at = nowISO();
-  jobs.push(job);
-  await saveJobs(jobs);
+export async function enqueueJob(command) {
+  const job = {
+    id: crypto.randomUUID(),
+    command: command,
+    state: "pending",
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+
+  await addJob(job);  
+  console.log(`Job enqueued: ${job.id}`);
+
+  jobEvents.emit("new-job"); 
 }
 
 export async function listJobs(state) {

@@ -14,14 +14,51 @@ async function ensureFiles() {
   }
 }
 
+async function safeWrite(file, data) {
+  const tmp = `${file}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2));
+  await fs.rename(tmp, file);
+}
+
 export async function loadJobs() {
-  await ensureFiles();
-  return JSON.parse(await fs.readFile(JOB_FILE, "utf8"));
+  try {
+    const content = await fs.readFile(JOB_FILE, "utf8");
+    return JSON.parse(content);
+  } catch (err) {
+    if (err.code === "ENOENT") {
+      await fs.writeFile(JOB_FILE, "[]");
+      return [];
+    }
+
+    if (err instanceof SyntaxError) {
+      console.warn("⚠️ jobs.json corrupted — attempting repair...");
+
+      const raw = await fs.readFile(JOB_FILE, "utf8");
+      const fixed = raw.replace(/[^\[\]{}:,0-9a-zA-Z"'\s._-]/g, "").trim();
+      if (!fixed.startsWith("[")) {
+        await fs.writeFile(JOB_FILE, "[]");
+        return [];
+      }
+
+      try {
+        const data = JSON.parse(fixed);
+        await safeWrite(JOB_FILE, data);
+        return data;
+      } catch {
+        console.error(" Unable to repair file. Resetting queue...");
+        await fs.writeFile(JOB_FILE, "[]");
+        return [];
+      }
+    }
+
+    throw err;
+  }
 }
 
 export async function saveJobs(data) {
-  await fs.writeFile(JOB_FILE, JSON.stringify(data, null, 2));
+  await safeWrite(JOB_FILE, data);
 }
+
 
 export async function loadDLQ() {
   await ensureFiles();

@@ -1,79 +1,65 @@
 import { spawn } from "child_process";
 import chalk from "chalk";
-import { loadConfig } from "./config.js";
-import { loadJobs, saveJobs } from "./jobs.js";
-import { updateJob, moveToDLQ } from "./manager.js";
-import { sleep, shouldRunNow } from "./util.js";
-import { logJobOutput } from "./logging.js";
-import { recordMetric } from "./metric.js";
+import { sleep } from "./util.js";
+import { initJobCache, getJobs, updateJob } from "./jobCache.js";
+import { EventEmitter } from "events";
+
+export const jobEvents = new EventEmitter();
 
 let stopFlag = false;
+let lockedJobs = new Set();
 
 export async function startWorkers(count = 1) {
   stopFlag = false;
-  console.log(chalk.cyan(`🚀 Starting ${count} worker(s)...`));
+  await initJobCache();
+  console.log(`Job cache loaded with ${getJobs().length} jobs`);
+  console.log(`Starting ${count} worker(s)...`);
   for (let i = 0; i < count; i++) runWorker(i + 1);
 }
 
-async function runWorker(id) {
-  while (!stopFlag) {
-    const jobs = await loadJobs();
-    const pending = jobs.find((j) => j.state === "pending" && shouldRunNow(j));
+export function stopWorkers() {
+  stopFlag = true;
+  console.log("Stop signal received.");
+}
 
-    if (!pending) {
-      await sleep(1000);
+async function runWorker(id) {
+  console.log(chalk.green(`Worker ${id} started`));
+
+  while (!stopFlag) {
+    const jobs = getJobs();
+    const job = jobs.find(j => j.state === "pending" && !lockedJobs.has(j.id));
+
+    if (!job) {
+      await Promise.race([
+        new Promise(res => jobEvents.once("new-job", res)),
+        sleep(500),
+      ]);
       continue;
     }
 
-    const config = await loadConfig();
-    pending.state = "processing";
-    await updateJob(pending);
+    lockedJobs.add(job.id);
+    job.state = "processing";
+    await updateJob(job);
+    console.log(chalk.yellow(`⚙️ Worker ${id} running job ${job.id}: ${job.command}`));
+    console.log("DEBUG job.command:", job.command);
 
-    console.log(chalk.yellow(`⚙️ Worker ${id} running job ${pending.id}: ${pending.command}`));
+    const child = spawn(job.command, { shell: true });
 
-    const start = Date.now();
-    const child = spawn(pending.command, { shell: true });
+    child.stdout.on("data", data => process.stdout.write(data.toString()));
+    child.stderr.on("data", data => process.stderr.write(data.toString()));
 
-    let output = "";
-
-    const timeout = setTimeout(() => {
-      console.log(chalk.red(`⏱ Job ${pending.id} timed out.`));
-      child.kill();
-    }, config.jobTimeout * 1000);
-
-    child.stdout.on("data", (data) => (output += data));
-    child.stderr.on("data", (data) => (output += data));
-
-    await new Promise((resolve) => child.on("close", resolve));
-    clearTimeout(timeout);
-
-    logJobOutput(pending.id, output);
-
-    const duration = (Date.now() - start) / 1000;
-    const success = child.exitCode === 0;
-    if (success) {
-      pending.state = "completed";
-      recordMetric("success", duration);
-    } else {
-      recordMetric("failed", duration);
-      pending.attempts++;
-      if (pending.attempts >= config.maxRetries) {
-        await moveToDLQ(pending, "Max retries reached");
+    child.on("exit", async (code) => {
+      if (code === 0) {
+        job.state = "completed";
+        console.log(chalk.green(`Job ${job.id} completed successfully.`));
       } else {
-        const delay = config.baseDelay ** pending.attempts;
-        console.log(chalk.magenta(`🔁 Retrying job ${pending.id} in ${delay}s...`));
-        pending.state = "failed";
-        await updateJob(pending);
-        await sleep(delay * 1000);
-        pending.state = "pending";
+        job.state = "failed";
+        console.log(chalk.red(`Job ${job.id} failed with code ${code}.`));
       }
-    }
-    pending.updated_at = new Date().toISOString();
-    await updateJob(pending);
+      job.updated_at = new Date().toISOString();
+      lockedJobs.delete(job.id);
+      await updateJob(job);
+    });
   }
 }
 
-export function stopWorkers() {
-  console.log(chalk.red("🛑 Stopping workers gracefully..."));
-  stopFlag = true;
-}
